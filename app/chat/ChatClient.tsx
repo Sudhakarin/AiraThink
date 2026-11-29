@@ -2237,7 +2237,8 @@ function messageTime(m: Message) {
 // Server copy wins; older pages, in-flight sends and newer realtime arrivals are kept.
 function mergeFreshMessages(prev: Message[], fresh: Message[], freshIsComplete: boolean): Message[] {
   const isTemp = (m: Message) => m.id.startsWith("temp-");
-  if (fresh.length === 0) return prev.filter(isTemp);
+  // An empty answer (expired session / RLS / network hiccup) must never wipe messages we already have.
+  if (fresh.length === 0) return prev;
   const freshIds = new Set(fresh.map((m) => m.id));
   const oldest = messageTime(fresh[0]);
   const newest = messageTime(fresh[fresh.length - 1]);
@@ -2340,7 +2341,15 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
   const [searchLoading, setSearchLoading] = useState(false);
   const searchSeqRef = useRef(0);
   const [loadingConvos, setLoadingConvos] = useState(true);
-  const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set());
+  const [presenceIds, setPresenceIds] = useState<Set<string>>(new Set());
+  const [recentSeenIds, setRecentSeenIds] = useState<Set<string>>(new Set());
+  // "Active now" = live in the presence channel OR heartbeat (profiles.last_seen) is fresh.
+  // The heartbeat fallback is what makes users on the mobile app show up as active on web.
+  const onlineIds = useMemo(() => {
+    const all = new Set<string>(presenceIds);
+    recentSeenIds.forEach((id) => all.add(id));
+    return all;
+  }, [presenceIds, recentSeenIds]);
   const [otherProfileFresh, setOtherProfileFresh] = useState<Profile | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileTab>("home");
   useEffect(() => {
@@ -2916,7 +2925,7 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
   // status reply, connection requests) should go through this instead of
   // calling sendPushNotification directly, so the bell always stays in sync.
   const notifyUser = useCallback(
-    async (opts: { userId?: string | null; type: AppNotification["type"]; title: string; body: string; url?: string }) => {
+    async (opts: { userId?: string | null; type: AppNotification["type"]; title: string; body: string; url?: string; chatId?: string | null; skipAppPush?: boolean }) => {
       if (!opts.userId || opts.userId === myProfile.id) return;
       // New chat messages are push-only: they must not be stored in the
       // in-app notifications tab (the chat list already shows unread counts).
@@ -2930,6 +2939,20 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
         });
       }
       sendPushNotification({ userId: opts.userId, title: opts.title, body: opts.body, url: opts.url || "/" });
+      // Mobile-app recipients are reached through the Supabase Edge Function (FCM / Expo tokens);
+      // /api/send-push above only covers browser (web-push) subscriptions.
+      if (!opts.skipAppPush) {
+        supabase.functions
+          .invoke("send-push", {
+            body: {
+              userId: opts.userId,
+              title: opts.title,
+              body: opts.body,
+              data: opts.chatId ? { screen: "chat", chatId: opts.chatId } : { screen: "notifications" },
+            },
+          })
+          .catch(() => {});
+      }
     },
     [supabase, myProfile.id]
   );
@@ -3044,20 +3067,40 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
 
   const presenceChannelRef = useRef<any>(null);
   const presenceSubscribedRef = useRef(false);
+  // Always-fresh copy of the toggle: the subscribe() callback below outlives renders, so reading the
+  // state directly there would use a stale value (and re-announce us as online after a reconnect
+  // even when Active Status was switched off).
+  const activeStatusOnRef = useRef(activeStatusOn);
+  activeStatusOnRef.current = activeStatusOn;
 
   useEffect(() => {
     const channel = supabase.channel("presence:online", { config: { presence: { key: myProfile.id } } });
     presenceChannelRef.current = channel;
+    const announce = () => {
+      if (!presenceSubscribedRef.current || !activeStatusOnRef.current) return;
+      channel.track({ online_at: new Date().toISOString() });
+    };
     channel.on("presence", { event: "sync" }, () => {
       const state = channel.presenceState();
-      setOnlineIds(new Set(Object.keys(state)));
+      setPresenceIds(new Set(Object.keys(state)));
     }).subscribe(async (status: string) => {
       if (status === "SUBSCRIBED") {
         presenceSubscribedRef.current = true;
-        if (activeStatusOn) await channel.track({ online_at: new Date().toISOString() });
+        // Runs again after every automatic reconnect (phone sleep, wifi change…) → re-announce.
+        announce();
+      } else {
+        presenceSubscribedRef.current = false;
       }
     });
+    // Coming back to the tab / network: make sure we are announced again.
+    const onWake = () => { if (document.visibilityState === "visible") announce(); };
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("online", onWake);
+    window.addEventListener("focus", onWake);
     return () => {
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("online", onWake);
+      window.removeEventListener("focus", onWake);
       presenceSubscribedRef.current = false;
       supabase.removeChannel(channel);
       presenceChannelRef.current = null;
@@ -3076,6 +3119,42 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
       channel.untrack();
     }
   }, [activeStatusOn]);
+
+  // Heartbeat fallback: anyone whose last_seen is < 45s old counts as active (covers the mobile app).
+  // Also keeps the "Last seen …" text in the open chat fresh instead of frozen at open time.
+  useEffect(() => {
+    const ids = Array.from(
+      new Set(
+        [...conversations.map((c) => c.otherProfile?.id), active?.otherProfile?.id].filter(
+          (id): id is string => !!id && id !== myProfile.id
+        )
+      )
+    );
+    if (ids.length === 0) { setRecentSeenIds(new Set()); return; }
+    let cancelled = false;
+    const refresh = async () => {
+      if (document.visibilityState === "hidden") return;
+      const { data } = await supabase.from("profiles").select("id, last_seen").in("id", ids);
+      if (cancelled || !data) return;
+      const now = Date.now();
+      const fresh = new Set<string>();
+      for (const row of data as { id: string; last_seen?: string }[]) {
+        if (row.last_seen && now - new Date(row.last_seen).getTime() < 45000) fresh.add(row.id);
+      }
+      setRecentSeenIds((prev) => {
+        if (prev.size === fresh.size && Array.from(fresh).every((id) => prev.has(id))) return prev;
+        return fresh;
+      });
+      const openId = active?.otherProfile?.id;
+      const openRow = openId ? (data as { id: string; last_seen?: string }[]).find((r) => r.id === openId) : undefined;
+      if (openRow?.last_seen) {
+        setOtherProfileFresh((prev) => (prev && prev.id === openRow.id && prev.last_seen !== openRow.last_seen ? { ...prev, last_seen: openRow.last_seen } : prev));
+      }
+    };
+    refresh();
+    const interval = setInterval(refresh, 15000);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, [conversations, active?.otherProfile?.id, myProfile.id, supabase]);
 
   useEffect(() => {
     if (!activeStatusOn) return;
@@ -3275,6 +3354,20 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
     loadConversations();
   };
 
+  // Messages the user deleted "for me" only exist as hidden locally; the server still returns them,
+  // so every server load must drop them again (otherwise they pop back on refresh / sync).
+  async function dropMessagesDeletedForMe(rows: Message[]): Promise<Message[]> {
+    if (rows.length === 0) return rows;
+    const { data } = await supabase
+      .from("message_deletions")
+      .select("message_id")
+      .eq("user_id", myProfile.id)
+      .in("message_id", rows.map((m) => m.id));
+    if (!data || data.length === 0) return rows;
+    const hidden = new Set((data as { message_id: string }[]).map((d) => d.message_id));
+    return rows.filter((m) => !hidden.has(m.id));
+  }
+
   useEffect(() => {
     if (!activeId) { setMessagesLoadedFor(null); return; }
     let cancelled = false;
@@ -3301,8 +3394,10 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
       const { data, error } = await supabase.from("messages").select("*").eq("conversation_id", activeId).order("created_at", { ascending: false }).limit(PAGE_SIZE);
       if (cancelled) return;
       if (cached && (error || !data)) return; // keep what we already have if the quiet refresh fails
-      const fresh = ((data ?? []) as Message[]).slice().reverse();
-      const complete = fresh.length < PAGE_SIZE;
+      const rawFresh = ((data ?? []) as Message[]).slice().reverse();
+      const fresh = await dropMessagesDeletedForMe(rawFresh);
+      if (cancelled) return;
+      const complete = rawFresh.length < PAGE_SIZE;
       if (cached) {
         setMessages((prev) => {
           const merged = mergeFreshMessages(prev, fresh, complete);
@@ -3326,6 +3421,31 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
       if (cached) for (const m of messagesRef.current) if (!m.id.startsWith("temp-")) ids.add(m.id);
       loadReactionsFor(Array.from(ids));
     })();
+
+    // Catch-up: realtime silently drops events while the socket is down (phone sleep, tab in background,
+    // wifi switch) and does NOT replay them on reconnect → messages "vanish" until a reload. So we
+    // re-pull the newest page on reconnect, when the tab wakes up, and as a slow safety sweep.
+    const syncLatest = async () => {
+      const { data, error } = await supabase.from("messages").select("*").eq("conversation_id", activeId).order("created_at", { ascending: false }).limit(PAGE_SIZE);
+      if (cancelled || error || !data || data.length === 0) return;
+      const fresh = await dropMessagesDeletedForMe((data as Message[]).slice().reverse());
+      if (cancelled || fresh.length === 0) return;
+      setMessages((prev) => {
+        const merged = mergeFreshMessages(prev, fresh, false);
+        return sameMessages(prev, merged) ? prev : merged;
+      });
+      const latest = fresh[fresh.length - 1];
+      const known = lastMessageCreatedAtRef.current;
+      if (!known || messageTime(latest) >= new Date(known).getTime()) {
+        lastMessageCreatedAtRef.current = latest.created_at;
+        lastMessageIdRef.current = latest.id;
+      }
+    };
+    const onWake = () => { if (document.visibilityState === "visible") syncLatest(); };
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("online", onWake);
+    window.addEventListener("focus", onWake);
+    const sweepInterval = setInterval(onWake, 20000);
 
     const channel = supabase.channel(`messages:${activeId}`)
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages", filter: `conversation_id=eq.${activeId}` }, (payload) => {
@@ -3355,6 +3475,8 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
       })
       .subscribe((status) => {
         realtimeConnectedRef.current = status === "SUBSCRIBED";
+        // (Re)connected → fetch whatever arrived while we were offline.
+        if (status === "SUBSCRIBED") syncLatest();
       });
 
     activeChannelRef.current = channel;
@@ -3370,6 +3492,10 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
     return () => {
       cancelled = true;
       realtimeConnectedRef.current = false;
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("online", onWake);
+      window.removeEventListener("focus", onWake);
+      clearInterval(sweepInterval);
       supabase.removeChannel(channel);
       supabase.removeChannel(reactionsChannel);
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
@@ -3403,7 +3529,7 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
     if (messagesCacheRef.current.has(convoId)) return;
     const { data, error } = await supabase.from("messages").select("*").eq("conversation_id", convoId).order("created_at", { ascending: false }).limit(PAGE_SIZE);
     if (error || !data) return;
-    const ordered = (data as Message[]).slice().reverse();
+    const ordered = await dropMessagesDeletedForMe((data as Message[]).slice().reverse());
     const reactions: Record<string, Reaction[]> = {};
     if (ordered.length > 0) {
       const { data: rx } = await supabase.from("message_reactions").select("*").in("message_id", ordered.map((m) => m.id));
@@ -3558,8 +3684,9 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
     setLoadingMore(true);
     const oldest = messages[0];
     const { data } = await supabase.from("messages").select("*").eq("conversation_id", activeId).lt("created_at", oldest.created_at).order("created_at", { ascending: false }).limit(PAGE_SIZE);
-    const older = (data ?? []).slice().reverse();
-    if (older.length < PAGE_SIZE) setHasMore(false);
+    const olderRaw = ((data ?? []) as Message[]).slice().reverse();
+    if (olderRaw.length < PAGE_SIZE) setHasMore(false);
+    const older = await dropMessagesDeletedForMe(olderRaw);
     if (older.length > 0) {
       isPrependingRef.current = true;
       setMessages((prev) => [...older, ...prev]);
@@ -4199,7 +4326,7 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
       if (prev.some((m) => m.id === (inserted as Message).id)) return prev.filter((m) => m.id !== tempId);
       return prev.map((m) => (m.id === tempId ? (inserted as Message) : m));
     });
-    notifyUser({ userId: active?.otherProfile?.id, type: "message", title: myProfile.display_name, body: content });
+    notifyUser({ userId: active?.otherProfile?.id, type: "message", title: myProfile.display_name, body: content, chatId: activeId });
     loadConversations();
     setSending(false);
     messageInputRef.current?.focus();
@@ -4244,7 +4371,7 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
       if (prev.some((m) => m.id === (inserted as Message).id)) return prev.filter((m) => m.id !== tempId);
       return prev.map((m) => (m.id === tempId ? (inserted as Message) : m));
     });
-    notifyUser({ userId: active?.otherProfile?.id, type: "message", title: myProfile.display_name, body: opts.type === "image" ? "📷 Photo" : "🎤 Voice message" });
+    notifyUser({ userId: active?.otherProfile?.id, type: "message", title: myProfile.display_name, body: opts.type === "image" ? "📷 Photo" : "🎤 Voice message", chatId: activeId });
     loadConversations();
   }
 
