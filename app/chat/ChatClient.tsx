@@ -5790,135 +5790,116 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
             </button>
           </header>
-          <div className="relative z-10 flex flex-col items-center px-6 pt-2 pb-6 text-center" style={{ animation: "ciSlideUp 0.3s ease-out forwards" }}>
-            <div className="relative">
-              <div className="rounded-full p-[3px]" style={{ background: onlineIds.has(profileView.id) ? "linear-gradient(135deg, #7C5CFF, #22D3B8)" : "rgba(255,255,255,0.12)" }}>
-                <div className="rounded-full bg-ink-900 p-[3px]">
-                  <Avatar name={profileView.display_name} color={profileView.avatar_color} avatarUrl={profileView.avatar_url} size={104} />
+          <div className="relative z-10 px-5 pt-2 pb-6" style={{ animation: "ciSlideUp 0.3s ease-out forwards" }}>
+            <div className="flex items-center gap-5">
+              <div className="relative shrink-0">
+                <div className="rounded-full p-[3px]" style={{ background: onlineIds.has(profileView.id) ? "linear-gradient(135deg, #7C5CFF, #22D3B8)" : "rgba(255,255,255,0.12)" }}>
+                  <div className="rounded-full bg-ink-900 p-[3px]">
+                    <Avatar name={profileView.display_name} color={profileView.avatar_color} avatarUrl={profileView.avatar_url} size={84} />
+                  </div>
                 </div>
+                {onlineIds.has(profileView.id) && (
+                  <span className="absolute bottom-1 right-1 h-4 w-4 rounded-full border-[3px] border-ink-900 bg-teal" />
+                )}
               </div>
-              {onlineIds.has(profileView.id) && (
-                <span className="absolute bottom-2 right-2 h-4 w-4 rounded-full border-[3px] border-ink-900 bg-teal" />
-              )}
+              {(() => {
+                // Only people who are connected with each other can open the lists;
+                // everyone else just sees the numbers.
+                const canOpenLists = profileViewStatus === "connected";
+                const items: { key: string; label: string; n: number | null; list?: "followers" | "following" }[] = [
+                  { key: "status", label: "Status", n: profileViewStatusCount },
+                  { key: "followers", label: "Followers", n: profileViewFollowerCount, list: "followers" },
+                  { key: "following", label: "Following", n: profileViewFollowingCount, list: "following" },
+                ];
+                return (
+                  <div className="flex flex-1 items-center justify-between">
+                    {items.map((it) => {
+                      const inner = (
+                        <>
+                          <span className="flex h-6 items-center text-[17px] font-bold text-white tx1 tabular-nums">{it.n === null ? <CountSkeleton /> : formatCount(it.n)}</span>
+                          <span className="mt-0.5 text-[12px] font-medium text-white/50 tx2">{it.label}</span>
+                        </>
+                      );
+                      return it.list && canOpenLists ? (
+                        <button key={it.key} onClick={() => openFollowSheet(it.list!, profileView)} aria-label={`View ${it.label.toLowerCase()}`} className="flex flex-col items-center transition active:opacity-60">
+                          {inner}
+                        </button>
+                      ) : (
+                        <div key={it.key} className="flex flex-col items-center">{inner}</div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
-            <h2 className="mt-4 flex items-center font-display text-xl font-bold text-white tx1">
+
+            <h2 className="mt-4 flex items-center gap-1 font-display text-[17px] font-bold text-white tx1">
               {profileView.display_name}
-              {isVerified(profileView.username, profileView.verified) && <VerifiedBadge size={18} />}
+              {isVerified(profileView.username, profileView.verified) && <VerifiedBadge size={17} />}
             </h2>
-            <p className="text-sm text-white/40 tx2">@{profileView.username}</p>
-            <div
-              className="mt-3 flex items-center gap-1.5 rounded-full border px-3 py-1"
-              style={{
-                borderColor: onlineIds.has(profileView.id) ? "rgba(34,211,184,0.28)" : "rgba(255,255,255,0.1)",
-                background: onlineIds.has(profileView.id) ? "rgba(34,211,184,0.08)" : "rgba(255,255,255,0.04)",
-              }}
-            >
+            <div className="mt-1 flex items-center gap-1.5">
               <span className="relative flex h-2 w-2">
                 {onlineIds.has(profileView.id) && (
                   <span className="absolute inset-0 animate-ping rounded-full bg-teal opacity-60" />
                 )}
                 <span className="relative h-2 w-2 rounded-full" style={{ background: onlineIds.has(profileView.id) ? "#22D3B8" : "rgba(255,255,255,0.3)" }} />
               </span>
-              <span className="text-[11.5px] font-medium" style={{ color: onlineIds.has(profileView.id) ? "#22D3B8" : "rgba(255,255,255,0.45)" }}>
+              <span className="text-[12px] font-medium" style={{ color: onlineIds.has(profileView.id) ? "#22D3B8" : "rgba(255,255,255,0.45)" }}>
                 {onlineIds.has(profileView.id) ? "Active now" : profileView.last_seen ? `Last seen ${formatLastSeen(profileView.last_seen)}` : "Offline"}
               </span>
             </div>
-            {(() => {
-              // Only people who are connected with each other can open the lists;
-              // everyone else just sees the numbers.
-              const canOpenLists = profileViewStatus === "connected";
-              const items: { key: string; label: string; n: number | null; list?: "followers" | "following" }[] = [
-                { key: "followers", label: "Followers", n: profileViewFollowerCount, list: "followers" },
-                { key: "following", label: "Following", n: profileViewFollowingCount, list: "following" },
-                { key: "status", label: "Status", n: profileViewStatusCount },
-              ];
-              return (
-                <div className="mt-5 flex items-center gap-6">
-                  {items.map((it, i) => {
-                    const inner = (
-                      <>
-                        <span className="flex h-6 items-center text-[17px] font-bold text-white tx1 tabular-nums">{it.n === null ? <CountSkeleton /> : formatCount(it.n)}</span>
-                        <span className="mt-0.5 text-[11px] font-medium uppercase tracking-wide text-white/40 tx2">{it.label}</span>
-                      </>
-                    );
-                    return (
-                      <Fragment key={it.key}>
-                        {i > 0 && <div className="h-8 w-px bg-white/8" />}
-                        {it.list && canOpenLists ? (
-                          <button onClick={() => openFollowSheet(it.list!, profileView)} aria-label={`View ${it.label.toLowerCase()}`} className="flex flex-col items-center transition active:opacity-60">
-                            {inner}
-                          </button>
-                        ) : (
-                          <div className="flex flex-col items-center">{inner}</div>
-                        )}
-                      </Fragment>
-                    );
-                  })}
-                </div>
-              );
-            })()}
-            <div className="mt-6 flex items-center justify-center gap-1.5">
-              <button
-                onClick={() => toggleFollow(profileView)}
-                disabled={followToggling}
-                className={`h-[46px] w-[170px] rounded-xl text-[15px] font-semibold text-white transition active:scale-[0.98] disabled:opacity-60 ${
-                  profileViewFollowing ? "bg-[#2E2E2E] ring-1 ring-inset ring-white/[0.06] hover:bg-[#3A3A3A]" : "bg-[#E54E60] shadow-[0_8px_20px_-8px_rgba(229,78,96,0.65)] hover:bg-[#EC5C6D]"
-                }`}
-              >
-                {followToggling ? "…" : profileViewFollowing ? "Following" : "Follow"}
-              </button>
 
-              {profileViewStatus === "loading" && (
-                <div className="h-[46px] w-[46px] shrink-0 animate-pulse rounded-xl bg-[#2E2E2E] ring-1 ring-inset ring-white/[0.06]" aria-busy="true" aria-label="Loading" />
-              )}
-              {profileViewStatus === "none" && (
-                <button onClick={() => { setConnectPopupTarget(profileView); setConnectPopupMode("ask"); }} aria-label="Connect" className="flex h-[46px] w-[46px] shrink-0 flex-col items-center justify-center gap-[3px] rounded-xl bg-[#2E2E2E] ring-1 ring-inset ring-white/[0.06] text-white transition active:scale-95 hover:bg-[#3A3A3A]">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /><circle cx="9" cy="7" r="4" stroke="currentColor" strokeWidth="1.8" /><path d="M19 8v6M22 11h-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
-                  <span className="text-[9px] font-medium leading-none">Connect</span>
-                </button>
-              )}
-              {profileViewStatus === "pending" && (
-                <button disabled aria-label="Request sent" className="flex h-[46px] w-[46px] shrink-0 flex-col items-center justify-center gap-[3px] rounded-xl bg-[#2E2E2E] ring-1 ring-inset ring-white/[0.06] text-white transition active:scale-95 text-white/60 active:scale-100">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M12 7v5l3 3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.8" /></svg>
-                  <span className="text-[9px] font-medium leading-none">Pending</span>
-                </button>
-              )}
-              {profileViewStatus === "declined" && (
-                <button onClick={() => { setConnectPopupTarget(profileView); setConnectPopupMode("declined"); }} aria-label="Request declined" className="flex h-[46px] w-[46px] shrink-0 flex-col items-center justify-center gap-[3px] rounded-xl bg-[#2E2E2E] ring-1 ring-inset ring-white/[0.06] text-white transition active:scale-95 !text-red-400 hover:bg-[#3A3A3A]">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.8" /><path d="M5.5 5.5l13 13" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
-                  <span className="text-[9px] font-medium leading-none">Declined</span>
-                </button>
-              )}
-              {profileViewStatus === "connected" && (
-                <button onClick={goToProfileChat} disabled={startingProfileChat} aria-label="Message" className="flex h-[46px] w-[46px] shrink-0 flex-col items-center justify-center gap-[3px] rounded-xl bg-[#2E2E2E] ring-1 ring-inset ring-white/[0.06] text-white transition active:scale-95 hover:bg-[#3A3A3A] disabled:opacity-60">
-                  <svg width="21" height="21" viewBox="0 0 24 24" fill="none"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.35 0-2.62-.32-3.75-.9L3 21l1.9-5.75A8.47 8.47 0 0 1 3.5 11.5 8.5 8.5 0 0 1 12 3a8.5 8.5 0 0 1 9 8.5Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" /></svg>
-                  <span className="text-[9px] font-medium leading-none">Message</span>
-                </button>
-              )}
-
-              <button
-                onClick={() => setProfileMenuOpen(true)}
-                aria-label="More options"
-                aria-haspopup="dialog"
-                className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-xl bg-[#2E2E2E] ring-1 ring-inset ring-white/[0.06] text-white transition hover:bg-[#3A3A3A] active:scale-95"
-              >
-                <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M1.5 3.5h9L6 9.5z" /></svg>
-              </button>
-            </div>
             {profileView.bio && (
-              <p className="mt-4 max-w-xs whitespace-pre-wrap text-sm leading-relaxed text-white/60 tx2">{profileView.bio}</p>
+              <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-white/80 tx2">{profileView.bio}</p>
             )}
             {profileView.bio_link && (
               <a
                 href={profileView.bio_link.startsWith("http") ? profileView.bio_link : `https://${profileView.bio_link}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-2 inline-flex items-center gap-1.5 text-[13px] font-semibold text-teal"
+                className="mt-1.5 inline-flex items-center gap-1.5 text-[13px] font-semibold text-violet-light"
               >
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07l-1.5 1.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.5-1.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
                 {profileView.bio_link.replace(/^https?:\/\//, "")}
               </a>
             )}
+
+            <div className="mt-4 flex items-center gap-2">
+              <button
+                onClick={() => toggleFollow(profileView)}
+                disabled={followToggling}
+                className={`h-[40px] flex-[1.2] rounded-[10px] text-[14px] font-semibold text-white transition active:scale-[0.98] disabled:opacity-60 ${
+                  profileViewFollowing ? "bg-white/10 hover:bg-white/15" : "bg-violet hover:brightness-110"
+                }`}
+              >
+                {followToggling ? "…" : profileViewFollowing ? "Following" : "Follow"}
+              </button>
+
+              {profileViewStatus === "loading" && (
+                <div className="h-[40px] flex-1 animate-pulse rounded-[10px] bg-white/10" aria-busy="true" aria-label="Loading" />
+              )}
+              {profileViewStatus === "none" && (
+                <button onClick={() => { setConnectPopupTarget(profileView); setConnectPopupMode("ask"); }} className="flex h-[40px] flex-1 items-center justify-center rounded-[10px] bg-white/10 text-[14px] font-medium text-white transition hover:bg-white/15 active:scale-[0.98]">
+                  Connect
+                </button>
+              )}
+              {profileViewStatus === "pending" && (
+                <button disabled className="flex h-[40px] flex-1 items-center justify-center rounded-[10px] bg-white/10 text-[14px] font-medium text-white/60">
+                  Pending
+                </button>
+              )}
+              {profileViewStatus === "declined" && (
+                <button onClick={() => { setConnectPopupTarget(profileView); setConnectPopupMode("declined"); }} className="flex h-[40px] flex-1 items-center justify-center rounded-[10px] bg-white/10 text-[14px] font-medium text-red-400 transition hover:bg-white/15 active:scale-[0.98]">
+                  Declined
+                </button>
+              )}
+              {profileViewStatus === "connected" && (
+                <button onClick={goToProfileChat} disabled={startingProfileChat} className="flex h-[40px] flex-1 items-center justify-center rounded-[10px] bg-white/10 text-[14px] font-medium text-white transition hover:bg-white/15 active:scale-[0.98] disabled:opacity-60">
+                  Message
+                </button>
+              )}
+            </div>
+
             {profileViewMutuals.count > 0 && (
               <div className="mt-4 flex items-center gap-2">
                 <div className="flex -space-x-2">
