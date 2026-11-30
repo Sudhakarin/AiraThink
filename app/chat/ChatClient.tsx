@@ -5812,7 +5812,7 @@ export default function ChatClient({ profile: initialProfile }: { profile: Profi
                   { key: "following", label: "Following", n: profileViewFollowingCount, list: "following" },
                 ];
                 return (
-                  <div className="flex flex-1 items-center justify-between">
+                  <div className="flex flex-1 items-center justify-center gap-7">
                     {items.map((it) => {
                       const inner = (
                         <>
