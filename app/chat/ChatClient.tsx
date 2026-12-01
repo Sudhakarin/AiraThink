@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { subscribeToPush } from "@/lib/push";
 import MusicPicker from "@/components/MusicPicker";
+import AdminPanel from "@/components/AdminPanel";
+import { fetchAdminRole, type AdminRole } from "@/lib/admin";
 import type { MusicTrack } from "@/app/api/music/search/route";
 
 type Profile = {
@@ -993,7 +995,7 @@ function useUsageTracker(userId: string | undefined, onLimitReached: (minutes: n
   }, [userId]);
 }
 
-type SettingsScreenId = "home" | "time" | "timelimit" | "verify" | "blocked" | "mentions" | "invite" | "account" | "subscription" | "appearance";
+type SettingsScreenId = "home" | "time" | "timelimit" | "verify" | "blocked" | "mentions" | "invite" | "account" | "subscription" | "appearance" | "admin";
 type SettingsGlyphName =
   | "clock" | "badge" | "ban" | "at" | "invite" | "shield" | "one" | "timer" | "heart" | "sprout" | "calendar" | "palette"
   | "chevron-right" | "chevron-left" | "copy" | "share" | "check" | "alert" | "camera";
@@ -1101,7 +1103,17 @@ function SettingsScreen({
   onChatThemeChange: (id: string) => void;
 }) {
   const [screen, setScreen] = useState<SettingsScreenId>("home");
+  const [adminRole, setAdminRole] = useState<AdminRole | null>(null);
   const verified = isVerified(myProfile.username, myProfile.verified);
+
+  // Staff (owner / admin / moderator) get the Management panel. The server decides who is staff.
+  useEffect(() => {
+    let alive = true;
+    fetchAdminRole()
+      .then((r) => { if (alive) setAdminRole(r); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
   // TODO: drive this from the database once subscriptions are wired up.
   const subscribed: boolean = false;
 
@@ -1116,6 +1128,7 @@ function SettingsScreen({
     account: "Account status",
     subscription: "Aira One",
     appearance: "Appearance",
+    admin: "Management",
   };
 
   function goBack() {
@@ -1157,6 +1170,18 @@ function SettingsScreen({
                   <p className="truncate text-sm text-mist">@{myProfile.username}</p>
                 </div>
               </div>
+
+              {adminRole && (
+                <SettingsGroup title="Staff">
+                  <SettingsRow
+                    icon="shield"
+                    tint="violet"
+                    title="Management"
+                    subtitle={`Moderate users and keep Airalance safe · ${adminRole === "owner" ? "Owner" : adminRole === "admin" ? "Admin" : "Moderator"}`}
+                    onClick={() => setScreen("admin")}
+                  />
+                </SettingsGroup>
+              )}
 
               <SettingsGroup title="How you use Airalance">
                 <SettingsRow icon="clock" tint="blue" title="Time management" subtitle="See how much time you spend on Airalance" onClick={() => setScreen("time")} />
@@ -1206,6 +1231,16 @@ function SettingsScreen({
           {screen === "appearance" && <AppearancePanel chatThemeId={chatThemeId} onChange={onChatThemeChange} />}
         </div>
       </div>
+
+      {screen === "admin" && adminRole && (
+        <AdminPanel
+          myId={myProfile.id}
+          role={adminRole}
+          onClose={() => setScreen("home")}
+          Avatar={Avatar}
+          VerifiedBadge={VerifiedBadge}
+        />
+      )}
     </div>
   );
 }
